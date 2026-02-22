@@ -10,6 +10,6 @@ if [[ "$1" =~ ^[A-Z0-9\ -]+$ ]]
    else convert -size x82 -gravity south -splice 0x15 -background white -bordercolor white label:"$1" -fill black label.png
         echo "standard mode"
 fi
-python3 labelmaker.py -i label.png "$2"
+python labelmaker.py -i label.png "$2"
 rm label.png
 exit 0

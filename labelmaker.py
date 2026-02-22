@@ -6,11 +6,29 @@ import argparse
 import sys
 import contextlib
 import ctypes
+import platform
+import re
 import ptcbp
 import ptstatus
 import serial
 
 BARS = '123456789'
+
+def normalize_com_port(port):
+    r"""
+    Normalize COM port name for Windows.
+    On Windows, COM ports 10 and above need the \\.\ prefix.
+    """
+    # Check if it's a COM port (case insensitive)
+    match = re.match(r'^COM(\d+)$', port, re.IGNORECASE)
+    if match:
+        # Only normalize on Windows
+        if platform.system() == 'Windows':
+            port_num = int(match.group(1))
+            # COM ports 10+ need the \\.\ prefix on Windows
+            if port_num >= 10:
+                return f'\\\\.\\{port.upper()}'
+    return port
 
 def parse_args():
     p = argparse.ArgumentParser()
@@ -132,7 +150,9 @@ def main():
         else:
             data = read_png(args.image)
 
-    ser = serial.Serial(args.comport)
+    # Normalize COM port for Windows (COM10+ needs special handling)
+    normalized_port = normalize_com_port(args.comport)
+    ser = serial.Serial(normalized_port)
 
     try:
         assert data is not None

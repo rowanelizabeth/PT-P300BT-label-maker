@@ -20,5 +20,5 @@ goto CONT
 
 :CONT
 %DISPLAY% label.png
-python3 labelmaker.py -i label.png "%2"
+python labelmaker.py -i label.png "%2"
 del label.png

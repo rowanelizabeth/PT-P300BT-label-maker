@@ -15,12 +15,32 @@ The scripts convert text labels to appropriate images (including the first page 
 
 Comparing with the PT-P300BT Gist, the Python *printlabel.py* program has been introduced, replacing *printlabel.cmd* and *printlabel.sh*. It supports any TrueType and OpenType font, automatically selects the maximum font size to fit the printable area of the tape, avoids creating temporary image files, provides more accurate image processing and does not rely on ImageMagick. Text strings including characters which do not [overshoot](https://en.wikipedia.org/wiki/Overshoot_(typography)) below the [baseline](https://en.wikipedia.org/wiki/Baseline_(typography)) (e.g., uppercase letters) are automatically printed with a bigger font. In addition, the program calculates the size of the printed tape and the print duration and processes images.
 
-Standard usage: `python3 printlabel.py COM_PORT FONT_NAME TEXT_TO_PRINT`
+Standard usage: `python printlabel.py COM_PORT FONT_NAME TEXT_TO_PRINT`
+
+**Note:** You can configure the COM port and/or font once using `--setup` and `--setup-font`, then omit them from future commands:
+```
+# Configure COM port only
+python printlabel.py --setup COM10
+python printlabel.py "arial.ttf" "Lorem Ipsum"
+
+# Configure font only
+python printlabel.py --setup-font "arial.ttf"
+python printlabel.py COM10 "Hello"
+
+# Configure both COM port and font
+python printlabel.py --setup COM10 --setup-font "arial.ttf"
+python printlabel.py "Hello"
+```
+
+When both COM port and font are configured, you can simply provide the text to print:
+```
+python printlabel.py "Hello"
+```
 
 Examples:
 
 ```
-python3 printlabel.py COM7 "arial.ttf" "Lorem Ipsum"
+python printlabel.py COM7 "arial.ttf" "Lorem Ipsum"
 ```
 
 or:
@@ -37,11 +57,11 @@ usage: printlabel.py [-h] [-u] [-l] [-s] [-c] [-i FILE_NAME] [-M FILE_NAME] [-R 
                      [--fill-color FILL] [--stroke-fill STROKE_FILL] [--stroke-width STROKE_WIDTH]
                      [--text-size MILLIMETERS] [--font-scale NUMBER] [--h-padding DOTS]
                      [--v-shift DOTS] [--white-level NUMBER] [--threshold NUMBER]
-                     COM_PORT [FONT_NAME] [TEXT_TO_PRINT ...]
+                     [--setup COM_PORT] [COM_PORT] [FONT_NAME] [TEXT_TO_PRINT ...]
 
 positional arguments:
-  COM_PORT              Printer COM port.
-  FONT_NAME             Pathname of the used TrueType or OpenType font.
+  COM_PORT              Printer COM port (optional if configured with --setup).
+  FONT_NAME             Pathname of the used TrueType or OpenType font (optional if configured with --setup-font).
   TEXT_TO_PRINT         Text to be printed. UTF8 characters are accepted.
 
 optional arguments:
@@ -87,6 +107,9 @@ optional arguments:
                         to a value close to 255. (Default: 240)
   --threshold NUMBER    Custom thresholding when converting the image to binary, to manually
                         decide which pixel values become black or white (Default: 75)
+  --setup COM_PORT      Configure and save the printer COM port for future use.
+  --setup-font FONT_NAME
+                        Configure and save the default font for future use.
 ```
 
 Options `-sln` are useful to simulate the print, showing the created image and adding a ruler in inches and centimeters (magenta), with horizontal lines to mark the drawing area (dotted red) and the tape borders (cyan).
@@ -161,7 +184,9 @@ Pair the printer with an RFCOMM COM port using the Windows Bluetooth panel.
 
 Check the outbound RFCOMM COM port number and use it to define /dev/ttyS_serial_port_number; for instance, COM5 is /dev/ttyS5.
 
-Usage: `python3 printlabel.py /dev/ttyS_serial_port_number FONT_NAME TEXT_TO_PRINT`
+Usage: `python printlabel.py /dev/ttyS_serial_port_number FONT_NAME TEXT_TO_PRINT`
+
+You can configure the COM port and font using `--setup` and `--setup-font` to simplify future commands.
 
 ## Bluetooth printer connection on Ubuntu
 
@@ -169,7 +194,9 @@ Connect the printer via [Ubuntu Bluetooth panel](https://help.ubuntu.com/stable/
 
 To read the MAC address: `hcitool scan`. Setup /dev/rfcomm0.
 
-Usage: `python3 printlabel.py /dev/rfcomm0 FONT_NAME TEXT_TO_PRINT`
+Usage: `python printlabel.py /dev/rfcomm0 FONT_NAME TEXT_TO_PRINT`
+
+You can configure the COM port and font using `--setup` and `--setup-font` to simplify future commands.
 
 ## Creating an executable asset for the GUI
 

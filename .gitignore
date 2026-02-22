@@ -161,3 +161,6 @@ cython_debug/
 devices.xml
 *.png
 *.jpg
+
+# Configuration file
+.pt-p300bt-config.json

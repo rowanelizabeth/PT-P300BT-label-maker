@@ -3,11 +3,254 @@ import os
 import re
 import argparse
 import serial
+import platform
+import json
+from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pdf2image import convert_from_path
 
 from labelmaker import do_print_job, reset_printer
+
+
+def get_config_path():
+    """Get the path to the configuration file."""
+    # Store config in the project directory
+    project_dir = Path(__file__).parent
+    return project_dir / '.pt-p300bt-config.json'
+
+
+def read_config():
+    """Read configuration from file."""
+    config_path = get_config_path()
+    if config_path.exists():
+        try:
+            with open(config_path, 'r') as f:
+                return json.load(f)
+        except (json.JSONDecodeError, IOError):
+            return {}
+    return {}
+
+
+def write_config(config):
+    """Write configuration to file."""
+    config_path = get_config_path()
+    try:
+        with open(config_path, 'w') as f:
+            json.dump(config, f, indent=2)
+        return True
+    except IOError:
+        return False
+
+
+def is_valid_port(port):
+    """
+    Check if a string looks like a valid serial port name.
+    Returns True for COM ports (Windows) or /dev/ttyS* or /dev/rfcomm* (Linux/WSL).
+    """
+    if not port:
+        return False
+    # Check for Windows COM ports (COM1, COM2, etc.)
+    if re.match(r'^COM\d+$', port, re.IGNORECASE):
+        return True
+    # Check for Linux/WSL serial ports (/dev/ttyS*, /dev/rfcomm*)
+    if re.match(r'^/dev/(ttyS|rfcomm)\d+$', port):
+        return True
+    return False
+
+
+def looks_like_font(filename):
+    """
+    Check if a string looks like a font file name.
+    Returns True if it ends with common font extensions.
+    """
+    if not filename:
+        return False
+    return filename.lower().endswith(('.ttf', '.otf', '.ttc', '.woff', '.woff2'))
+
+
+def find_font_file(font_path):
+    """
+    Validate and find a font file.
+    Returns the full path to the font file if found.
+    Raises FileNotFoundError with helpful message if not found.
+    """
+    if not font_path:
+        raise FileNotFoundError('Font path is empty')
     
+    # If it's already an absolute path and exists, return it
+    font_path_obj = Path(font_path)
+    if font_path_obj.is_absolute() and font_path_obj.exists():
+        return str(font_path_obj)
+    
+    # If it's a relative path and exists, return the absolute path
+    if font_path_obj.exists():
+        return str(font_path_obj.resolve())
+    
+    # Try to find it in common system font directories
+    font_dirs = get_system_font_directories()
+    
+    # Search in font directories
+    font_name_lower = font_path.lower()
+    font_name_no_ext = font_path_obj.stem.lower()
+    
+    for font_dir in font_dirs:
+        if not font_dir.exists():
+            continue
+        
+        # Try exact match first (case-insensitive)
+        font_file = font_dir / font_path
+        if font_file.exists():
+            return str(font_file.resolve())
+        
+        # Try with common extensions if not already present
+        extensions_to_try = ['.ttf', '.otf', '.ttc']
+        if not any(font_name_lower.endswith(ext) for ext in extensions_to_try):
+            # Font name doesn't have extension, try adding common ones
+            for ext in extensions_to_try:
+                font_file = font_dir / (font_path + ext)
+                if font_file.exists():
+                    return str(font_file.resolve())
+        
+        # Try case-insensitive search by stem name
+        for ext in extensions_to_try:
+            # Search for files matching the font name (case-insensitive)
+            try:
+                for font_file in font_dir.rglob('*' + ext):
+                    if font_file.is_file() and font_file.stem.lower() == font_name_no_ext:
+                        return str(font_file.resolve())
+            except (OSError, PermissionError):
+                # Skip directories we can't access
+                continue
+    
+    # Font not found - provide helpful error message
+    error_msg = f'Font file not found: "{font_path}"\n'
+    error_msg += 'Please provide the full path to the font file.\n'
+    if font_dirs:
+        error_msg += f'Common font directories:\n'
+        for font_dir in font_dirs:
+            if font_dir.exists():
+                error_msg += f'  - {font_dir}\n'
+    
+    raise FileNotFoundError(error_msg)
+
+
+def validate_font(font_path):
+    """
+    Validate that a font file exists and can be loaded.
+    Returns the validated font path.
+    Raises FileNotFoundError or OSError if font cannot be found or loaded.
+    """
+    # Find the font file
+    font_file = find_font_file(font_path)
+    
+    # Try to load it to ensure it's a valid font
+    try:
+        # Try loading with a test size to validate it's a proper font file
+        test_font = ImageFont.truetype(font_file, 12)
+        return font_file
+    except OSError as e:
+        raise OSError(f'Font file found but cannot be loaded: "{font_file}" - {e}')
+    except Exception as e:
+        raise Exception(f'Unexpected error loading font "{font_file}": {e}')
+
+
+def get_system_font_directories():
+    """
+    Get list of system font directories based on the operating system.
+    Returns a list of Path objects.
+    """
+    system = platform.system()
+    font_dirs = []
+    
+    if system == 'Windows':
+        windir = os.environ.get('WINDIR', 'C:\\Windows')
+        font_dirs = [
+            Path(windir) / 'Fonts',
+            Path(os.environ.get('LOCALAPPDATA', '')) / 'Microsoft' / 'Windows' / 'Fonts',
+        ]
+    elif system == 'Darwin':  # macOS
+        font_dirs = [
+            Path('/System/Library/Fonts'),
+            Path('/Library/Fonts'),
+            Path.home() / 'Library' / 'Fonts',
+        ]
+    else:  # Linux and others
+        font_dirs = [
+            Path('/usr/share/fonts'),
+            Path('/usr/local/share/fonts'),
+            Path.home() / '.fonts',
+            Path.home() / '.local' / 'share' / 'fonts',
+        ]
+    
+    return [d for d in font_dirs if d.exists()]
+
+
+def list_available_fonts(filter_pattern=None):
+    """
+    List all available font files in system font directories.
+    Returns a list of tuples (font_name, font_path).
+    If filter_pattern is provided, only fonts matching the pattern are returned.
+    """
+    font_dirs = get_system_font_directories()
+    fonts = []
+    seen_fonts = set()  # Track by lowercase name to avoid duplicates
+    
+    font_extensions = ['.ttf', '.otf', '.ttc']
+    
+    for font_dir in font_dirs:
+        try:
+            for font_file in font_dir.rglob('*'):
+                if not font_file.is_file():
+                    continue
+                
+                if font_file.suffix.lower() not in font_extensions:
+                    continue
+                
+                font_name = font_file.stem
+                font_name_lower = font_name.lower()
+                
+                # Skip duplicates (case-insensitive)
+                if font_name_lower in seen_fonts:
+                    continue
+                
+                # Apply filter if provided
+                if filter_pattern:
+                    if filter_pattern.lower() not in font_name_lower:
+                        continue
+                
+                # Try to validate it's a loadable font
+                try:
+                    test_font = ImageFont.truetype(str(font_file), 12)
+                    fonts.append((font_name, str(font_file.resolve())))
+                    seen_fonts.add(font_name_lower)
+                except (OSError, IOError):
+                    # Skip invalid font files
+                    continue
+        except (OSError, PermissionError):
+            # Skip directories we can't access
+            continue
+    
+    # Sort by font name
+    fonts.sort(key=lambda x: x[0].lower())
+    return fonts
+
+
+def normalize_com_port(port):
+    r"""
+    Normalize COM port name for Windows.
+    On Windows, COM ports 10 and above need the \\.\ prefix.
+    """
+    # Check if it's a COM port (case insensitive)
+    match = re.match(r'^COM(\d+)$', port, re.IGNORECASE)
+    if match:
+        # Only normalize on Windows
+        if platform.system() == 'Windows':
+            port_num = int(match.group(1))
+            # COM ports 10+ need the \\.\ prefix on Windows
+            if port_num >= 10:
+                return f'\\\\.\\{port.upper()}'
+    return port
+
 
 def set_args():
     """
@@ -18,7 +261,8 @@ def set_args():
     p.add_argument(
         'comport',
         metavar='COM_PORT',
-        help='Printer COM port.'
+        nargs='?',
+        help='Printer COM port. If not provided, will use the port from configuration file. Use --setup to configure.'
     )
     p.add_argument(
         'fontname',
@@ -185,6 +429,26 @@ def set_args():
         type=int,
         default=75,
     )
+    p.add_argument(
+        '--setup',
+        metavar='COM_PORT',
+        help='Configure and save the printer COM port for future use.'
+        ' Example: --setup COM10'
+    )
+    p.add_argument(
+        '--setup-font',
+        metavar='FONT_NAME',
+        help='Configure and save the default font for future use.'
+        ' Example: --setup-font "arial.ttf"'
+    )
+    p.add_argument(
+        '--list-fonts',
+        nargs='?',
+        const='',
+        metavar='FILTER',
+        help='List all available fonts. Optionally filter by name (case-insensitive).'
+        ' Example: --list-fonts arial'
+    )
     return p
 
 
@@ -260,6 +524,221 @@ def convert_pdf(filename):
 def main():
     p = set_args()
     args = p.parse_args()
+    
+    # Handle list-fonts mode
+    if args.list_fonts is not None:
+        filter_pattern = args.list_fonts if args.list_fonts else None
+        fonts = list_available_fonts(filter_pattern)
+        
+        if not fonts:
+            if filter_pattern:
+                print(f'No fonts found matching "{filter_pattern}".')
+            else:
+                print('No fonts found in system font directories.')
+            return
+        
+        print(f'Available fonts{" (filtered)" if filter_pattern else ""}:')
+        print('=' * 70)
+        
+        # Group fonts by first letter for better readability
+        current_letter = None
+        for font_name, font_path in fonts:
+            first_letter = font_name[0].upper() if font_name else '?'
+            if first_letter != current_letter:
+                if current_letter is not None:
+                    print()  # Blank line between groups
+                print(f'\n[{first_letter}]')
+                current_letter = first_letter
+            
+            # Truncate path if too long, show just the filename
+            path_display = font_path
+            if len(path_display) > 60:
+                path_display = '...' + path_display[-57:]
+            print(f'  {font_name:<30} {path_display}')
+        
+        print(f'\nTotal: {len(fonts)} font(s) found.')
+        if filter_pattern:
+            print(f'Use: python printlabel.py --list-fonts to see all fonts.')
+        return
+    
+    # Handle setup mode
+    if args.setup or args.setup_font:
+        config = read_config()  # Read existing config to preserve other settings
+        if args.setup:
+            config['port'] = args.setup
+        if args.setup_font:
+            # Validate font before saving configuration
+            try:
+                validated_font = validate_font(args.setup_font)
+                config['font'] = validated_font
+            except (FileNotFoundError, OSError) as e:
+                p.error(f'Cannot configure font: {e}')
+            except Exception as e:
+                p.error(f'Error validating font: {e}')
+        
+        if write_config(config):
+            if args.setup:
+                print(f'Printer port configured: {args.setup}')
+            if args.setup_font:
+                validated_font = config.get('font', args.setup_font)
+                print(f'Default font configured: {validated_font}')
+            if args.setup and args.setup_font:
+                print('You can now use the tool without specifying the port or font.')
+            elif args.setup:
+                print('You can now use the tool without specifying the port.')
+            elif args.setup_font:
+                print('You can now use the tool without specifying the font.')
+        else:
+            p.error('Failed to save configuration.')
+        return
+    
+    # Get port and font from args or config
+    config = read_config()
+    config_port = config.get('port')
+    config_font = config.get('font')
+    
+    # Intelligently parse positional arguments
+    # Collect all positional arguments (what argparse parsed)
+    positional_args = []
+    if args.comport:
+        positional_args.append(args.comport)
+    if args.fontname and args.fontname != 'arial.ttf':
+        positional_args.append(args.fontname)
+    if args.text_to_print:
+        positional_args.extend(args.text_to_print)
+    
+    # If we have configured port and font, intelligently parse
+    if config_port and config_font:
+        if positional_args:
+            # Check if first arg looks like a font (user wants to override font)
+            if looks_like_font(positional_args[0]):
+                # First arg is font override, rest is text
+                args.fontname = positional_args[0]
+                args.text_to_print = positional_args[1:] if len(positional_args) > 1 else []
+            else:
+                # All positional args are text (use configured font)
+                args.text_to_print = positional_args
+                args.fontname = config_font
+        else:
+            # No positional args, use configured values
+            args.fontname = config_font
+            if not hasattr(args, 'text_to_print') or not args.text_to_print:
+                args.text_to_print = []
+        port = config_port
+    # If we have configured port but not font, first arg might be font or text
+    elif config_port:
+        if positional_args:
+            if looks_like_font(positional_args[0]):
+                # First arg is font, rest is text
+                args.fontname = positional_args[0]
+                args.text_to_print = positional_args[1:] if len(positional_args) > 1 else []
+            else:
+                # All args are text
+                args.text_to_print = positional_args
+                args.fontname = config_font if config_font else 'arial.ttf'
+        else:
+            # No positional args, use configured port and default font
+            if not hasattr(args, 'text_to_print') or not args.text_to_print:
+                args.text_to_print = []
+            args.fontname = config_font if config_font else 'arial.ttf'
+        port = config_port
+    # If we have configured font but not port, first arg might be port or text
+    elif config_font:
+        if positional_args:
+            if is_valid_port(positional_args[0]):
+                # First arg is port, rest might be text
+                port = positional_args[0]
+                if len(positional_args) > 1:
+                    args.text_to_print = positional_args[1:]
+                else:
+                    args.text_to_print = []
+                args.fontname = config_font
+            elif looks_like_font(positional_args[0]):
+                # First arg is font, rest is text (but no port configured - error)
+                port = None
+                args.fontname = positional_args[0]
+                args.text_to_print = positional_args[1:] if len(positional_args) > 1 else []
+            else:
+                # All args are text, but no port configured - error
+                port = None
+                args.text_to_print = positional_args
+                args.fontname = config_font
+        else:
+            # No positional args, use configured font but need port
+            if not hasattr(args, 'text_to_print') or not args.text_to_print:
+                args.text_to_print = []
+            args.fontname = config_font
+            port = None
+    # No config, parse traditionally
+    else:
+        port = args.comport
+        # Check if the provided comport is actually a font file (common mistake)
+        if port and looks_like_font(port):
+            # The user provided a font name as the first argument instead of a port
+            # Shift arguments: comport -> fontname, fontname -> text_to_print[0], etc.
+            if not args.text_to_print:
+                args.text_to_print = [args.fontname] if args.fontname != 'arial.ttf' else []
+            else:
+                args.text_to_print = [args.fontname] + args.text_to_print
+            args.fontname = port
+            port = None
+        # Also check if port doesn't look like a valid port name
+        elif port and not is_valid_port(port):
+            # Port provided but doesn't look valid - might be a font name
+            if looks_like_font(port) or not any(c.isdigit() for c in port):
+                # Likely a font name, shift arguments
+                if not args.text_to_print:
+                    args.text_to_print = [args.fontname] if args.fontname != 'arial.ttf' else []
+                else:
+                    args.text_to_print = [args.fontname] + args.text_to_print
+                args.fontname = port
+                port = None
+            else:
+                # Port looks invalid but not clearly a font - show helpful error
+                p.error(
+                    f'Invalid COM port "{port}". '
+                    'Expected format: COM<number> (Windows) or /dev/ttyS<number> or /dev/rfcomm<number> (Linux/WSL). '
+                    'If you meant to specify a font, make sure to provide a COM port first. '
+                    'You can configure a default port using: --setup COM_PORT'
+                )
+        
+        if not port:
+            port = config_port
+            if not port:
+                p.error(
+                    'No COM port specified. Either provide it as an argument, '
+                    'or configure it first using: --setup COM_PORT'
+                )
+        
+        # Get font from config if using the default
+        if args.fontname == 'arial.ttf' and config_font:
+            args.fontname = config_font
+    
+    # Final check: ensure port is set
+    if not port:
+        port = config_port
+        if not port:
+            p.error(
+                'No COM port specified. Either provide it as an argument, '
+                'or configure it first using: --setup COM_PORT'
+            )
+    
+    # Replace args.comport with the resolved port for the rest of the function
+    args.comport = port
+    
+    # Ensure text_to_print is always a list
+    if not hasattr(args, 'text_to_print') or args.text_to_print is None:
+        args.text_to_print = []
+    
+    # Validate font file exists and can be loaded (skip if using legacy image mode)
+    if args.image is None and args.fontname:
+        try:
+            args.fontname = validate_font(args.fontname)
+        except (FileNotFoundError, OSError) as e:
+            p.error(str(e))
+        except Exception as e:
+            p.error(f'Error validating font: {e}')
+    
     data = None
     if args.image is None: # not using the legacy mode
         height_of_the_printable_area = 64  # px: number of vertical pixels of the PT-P300BT printer (9 mm)
@@ -518,7 +997,9 @@ def main():
 
     # Similar to main() in labelmaker.py
     try:
-        ser = serial.Serial(args.comport)
+        # Normalize COM port for Windows (COM10+ needs special handling)
+        normalized_port = normalize_com_port(args.comport)
+        ser = serial.Serial(normalized_port)
     except serial.SerialException:
         p.error(
             'Printer on Bluetooth serial port "'
@@ -526,7 +1007,7 @@ def main():
             + '" is unavailable or unreachable.'
         )
     except Exception as e:
-        p.error(e)
+        p.error(f'Error opening serial port: {e}')
 
     try:
         assert data is not None
